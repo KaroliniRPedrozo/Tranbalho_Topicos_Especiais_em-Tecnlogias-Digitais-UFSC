@@ -89,7 +89,10 @@ async function buy(id) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ event_id: id, quantity: qty, buyer_email: email }),
     });
-    const fonte = p.event_source === "cache" ? " (evento lido do cache: events-service fora)" : "";
-    toast(`Compra confirmada: ${p.ticket.quantity} ingresso(s), total ${money(p.ticket.total_cents)}${fonte}`);
+    if (p.ticket.status === "pending") {
+      toast(`Reserva PENDENTE: o servico de eventos esta fora. ${p.ticket.quantity} ingresso(s) guardado(s); a venda sera confirmada quando ele voltar.`);
+    } else {
+      toast(`Compra confirmada: ${p.ticket.quantity} ingresso(s), total ${money(p.ticket.total_cents)}`);
+    }
   } catch (e) { toast(e.message, true); }
 }

@@ -17,6 +17,19 @@ var (
 	ErrEventsUnavailable = errors.New("servico de eventos indisponivel")
 )
 
+// Status do ingresso.
+const (
+	// StatusConfirmed: venda confirmada com o events-service no ar.
+	StatusConfirmed = "confirmed"
+	// StatusPending: reserva feita com o events-service FORA (fallback do
+	// circuit breaker). Os lugares ficam guardados, mas a venda so e
+	// confirmada (ou cancelada) quando o events-service responder de novo.
+	StatusPending = "pending"
+	// StatusCancelled: reserva pendente recusada na reconciliacao (o evento
+	// foi cancelado, saiu de venda ou nao existe mais).
+	StatusCancelled = "cancelled"
+)
+
 // MaxPerPurchase limita a quantidade por compra.
 const MaxPerPurchase = 10
 

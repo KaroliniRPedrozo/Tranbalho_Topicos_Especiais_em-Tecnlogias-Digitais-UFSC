@@ -56,7 +56,7 @@ func (r *TicketRepository) CreateWithinCapacity(ctx context.Context, t domain.Ti
 
 	var sold int64
 	if err := tx.QueryRow(ctx,
-		`SELECT COALESCE(SUM(quantity), 0) FROM tickets WHERE event_id = $1 AND status = 'confirmed'`,
+		`SELECT COALESCE(SUM(quantity), 0) FROM tickets WHERE event_id = $1 AND status IN ('confirmed', 'pending')`,
 		t.EventID).Scan(&sold); err != nil {
 		return domain.Ticket{}, fmt.Errorf("somando ingressos vendidos: %w", err)
 	}
@@ -90,6 +90,39 @@ func (r *TicketRepository) GetByID(ctx context.Context, id string) (domain.Ticke
 		return domain.Ticket{}, fmt.Errorf("buscando ingresso: %w", err)
 	}
 	return t, nil
+}
+
+// ListPending devolve as reservas pendentes mais antigas primeiro.
+func (r *TicketRepository) ListPending(ctx context.Context, limit int) ([]domain.Ticket, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT `+ticketColumns+` FROM tickets WHERE status = 'pending' ORDER BY created_at LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listando reservas pendentes: %w", err)
+	}
+	defer rows.Close()
+
+	var out []domain.Ticket
+	for rows.Next() {
+		t, err := scanTicket(rows)
+		if err != nil {
+			return nil, fmt.Errorf("lendo reserva pendente: %w", err)
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterando reservas pendentes: %w", err)
+	}
+	return out, nil
+}
+
+// ResolvePending so altera reservas que ainda estao pendentes (o WHERE evita
+// que duas rodadas concorrentes resolvam a mesma reserva de formas diferentes).
+func (r *TicketRepository) ResolvePending(ctx context.Context, id, status string) error {
+	if _, err := r.pool.Exec(ctx,
+		`UPDATE tickets SET status = $2 WHERE id = $1 AND status = 'pending'`, id, status); err != nil {
+		return fmt.Errorf("resolvendo reserva %s: %w", id, err)
+	}
+	return nil
 }
 
 // Ping e usado pelo /readyz.

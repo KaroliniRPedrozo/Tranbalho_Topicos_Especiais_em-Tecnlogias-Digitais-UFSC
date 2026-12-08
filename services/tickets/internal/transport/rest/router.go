@@ -52,7 +52,7 @@ type Deps struct {
 
 // NewRouter monta as rotas publicas do tickets-service:
 //
-//	POST /api/v1/tickets       compra (201 + Location)
+//	POST /api/v1/tickets       compra (201 confirmada / 202 reserva pendente)
 //	GET  /api/v1/tickets/{id}  consulta (200 / 404)
 //	GET  /healthz /readyz /metrics
 func NewRouter(d Deps) http.Handler {
@@ -124,6 +124,11 @@ func (h *handler) purchase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_body", msg, nil)
 		return
 	}
+	// O corpo deve ter UM objeto JSON: qualquer coisa depois dele e recusada.
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeError(w, r, http.StatusBadRequest, "invalid_body", "corpo deve conter um unico objeto JSON", nil)
+		return
+	}
 
 	p, err := h.svc.Purchase(r.Context(), in)
 	if err != nil {
@@ -131,7 +136,13 @@ func (h *handler) purchase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", "/api/v1/tickets/"+p.Ticket.ID)
-	writeJSON(w, r, http.StatusCreated, p)
+	// 201: venda confirmada. 202: reserva aceita, mas ainda NAO confirmada
+	// (events-service fora); o status final aparece no GET do Location.
+	status := http.StatusCreated
+	if p.Ticket.Status == domain.StatusPending {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, r, status, p)
 }
 
 func (h *handler) get(w http.ResponseWriter, r *http.Request) {

@@ -80,6 +80,7 @@ Em todas: `context.WithTimeout` por tentativa, `http.Client{Timeout}`,
 | Código | Uso                                                                  |
 | ------ | -------------------------------------------------------------------- |
 | 201    | criação, com `Location`                                              |
+| 202    | reserva pendente (events fora): aceita, mas ainda não confirmada     |
 | 204    | DELETE                                                               |
 | 400    | JSON ou id mal formado                                               |
 | 401/403| autenticação / autorização                                           |
@@ -96,7 +97,8 @@ A tabela completa está no README.
 
 - Structs com tags `json` (`EventInput`, `Event`, `PurchaseInput`, `Ticket`,
   `tokenResponse`).
-- `DisallowUnknownFields` e limite de tamanho do corpo.
+- `DisallowUnknownFields`, limite de tamanho do corpo e exigência de **um
+  único** objeto JSON (conteúdo depois dele dá 400).
 - Envelope de erro único `{error:{code,message,fields,request_id}}`. O auth usa
   o formato da RFC 6749.
 - OpenAPI do events em `/docs`.
@@ -149,7 +151,7 @@ em português, o mesmo padrão nos três serviços e no `pkg`.
 | Item | Onde |
 | ---- | ---- |
 | 7.1 timeout em toda saída | 3 clients + `TestClient_TemTimeoutNoHTTPClient` |
-| 7.2 circuit breaker + fallback | `pkg/resilience/breaker.go`; fallback de cache em `viacep/resilient.go` e `tickets/.../events/client.go` |
+| 7.2 circuit breaker + fallback | `pkg/resilience/breaker.go`; ViaCEP: endereço do cache; compra: reserva `pending` (202), confirmada pela reconciliação (falha fechada) |
 | 7.3 retry com backoff só em transiente | `pkg/resilience/retry.go` (`IsTransient`) |
 | 7.4 rate limit | `pkg/ratelimit`: `/addresses`, `/oauth/token`, `POST /tickets` |
 | 8.1 log estruturado | `log/slog` JSON com nível, `request_id`, `trace_id` |
@@ -165,3 +167,24 @@ em português, o mesmo padrão nos três serviços e no `pkg`.
 | 10.2 healthcheck + `service_healthy` | `docker-compose.yml` |
 | 10.3 nada de segredo commitado | `.gitignore` (`.env`), compose com `${VAR:?}` |
 | 10.4 sobe antes da dependência | `storage.Connect` com backoff + `restart: unless-stopped` |
+
+## Rodando os testes no Windows sem Go instalado (ou com bloqueio do Windows)
+
+O `go test` compila um `.exe` temporário por pacote. Em máquinas com o
+"Controle de Aplicativo" do Windows ativo, alguns desses `.exe` são bloqueados.
+Isso é do ambiente, não do código. Para rodar todos os testes dentro de um
+container Linux, use no PowerShell, na raiz do projeto:
+
+```powershell
+docker run --rm -v "${PWD}:/src" -w /src golang:1.23-alpine sh -c 'for m in pkg services/events services/auth services/tickets; do echo "== $m"; (cd $m && go test ./...) || exit 1; done'
+```
+
+## Limitações conhecidas (e como responder)
+
+| Ponto | Situação | Próximo passo |
+| ----- | -------- | ------------- |
+| auth sem banco (2.1) | O serviço é stateless: clientes vêm do ambiente e o token não é guardado. Não há dado de negócio para persistir. | Com cadastro dinâmico de clientes, ele ganharia um `auth-db`. |
+| HS256 com chave compartilhada (9.3) | Emissor e verificador usam a mesma chave (só via `.env`). O algoritmo é imposto pelo verificador. | RS256/EdDSA: o auth guarda a chave privada e publica a pública (JWKS). |
+| HTTP entre serviços no compose (9) | O token protege a identidade, mas o tráfego na rede interna do Docker não é cifrado. | TLS/mTLS entre serviços (ou service mesh) em produção. |
+| Reserva pendente (7.2) | Com o events fora, a compra não é confirmada: fica `pending` até a reconciliação consultar o events ao vivo. | Notificar o comprador quando a reserva for confirmada ou cancelada. |
+| Sem coletor de tracing (8.4) | O `traceparent` atravessa as chamadas e aparece nos logs, sem painel. | Exportar spans com OpenTelemetry para Jaeger/Tempo. |

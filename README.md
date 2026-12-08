@@ -24,7 +24,7 @@ Detalhes e demonstração da parte 2: [`docs/PARTE2.md`](docs/PARTE2.md).
  │ tickets-service │ ─────────────────────────────▶ │ events-service │ ──▶ ViaCEP (API externa)
  │     :8082       │  Bearer JWT (events:read)      │     :8080      │     timeout + retry +
  └───┬─────────┬───┘  X-Request-ID + traceparent    └───────┬────────┘     circuit breaker + cache
-     │         │      retry + circuit breaker + cache       │
+     │         │      retry + breaker + reserva pending     │
      │         │ POST /oauth/token (client_credentials)     │
      │         ▼                                            │
      │  ┌──────────────┐                                    │
@@ -115,7 +115,7 @@ make test   # pkg/, events, auth e tickets — sem banco e sem rede
 
 | Método | Rota                    | Descrição                                            |
 | ------ | ----------------------- | ---------------------------------------------------- |
-| POST   | `/api/v1/tickets`       | Compra (201 + `Location`); **rate limit**            |
+| POST   | `/api/v1/tickets`       | Compra: 201 confirmada, ou 202 reserva `pending` se o events estiver fora; **rate limit** |
 | GET    | `/api/v1/tickets/{id}`  | Consulta ingresso (200/404)                          |
 | GET    | `/healthz`, `/readyz`, `/metrics` | Saúde e métricas                           |
 
@@ -146,6 +146,7 @@ Todas as falhas usam o mesmo envelope, com o `request_id` para cruzar com os log
 
 | Status | Tipo    | Quando                                                                 |
 | ------ | ------- | ---------------------------------------------------------------------- |
+| 202    | degradado | reserva aceita mas ainda não confirmada (events fora); confirmada ou cancelada depois |
 | 400    | negócio | id mal formado, query inválida, JSON quebrado, CEP com formato inválido |
 | 401    | auth    | token ausente, inválido, expirado, `alg` diferente de HS256            |
 | 403    | auth    | token válido, mas sem o escopo exigido                                 |

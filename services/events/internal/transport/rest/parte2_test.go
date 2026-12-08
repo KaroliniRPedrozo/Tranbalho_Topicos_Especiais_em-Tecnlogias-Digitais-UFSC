@@ -162,3 +162,15 @@ func TestCorrelacao_ContinuaTraceRecebido(t *testing.T) {
 	assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", rec.Header().Get(correlation.HeaderTraceID))
 	assert.True(t, strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json"))
 }
+
+// 3.3: o corpo precisa ser UM objeto JSON; conteudo extra depois dele e 400.
+func TestCreate_RecusaJSONComConteudoExtra(t *testing.T) {
+	for _, extra := range []string{validBody(), " lixo", `{"name":"x"}`} {
+		rec := do(t, &fakeStore{}, nil, http.MethodPost, "/api/v1/events", validBody()+extra)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Equal(t, "invalid_body", errorCode(t, rec))
+	}
+	// Espaco/quebra de linha no fim continua valido.
+	rec := do(t, &fakeStore{}, nil, http.MethodPost, "/api/v1/events", validBody()+"\n  ")
+	assert.Equal(t, http.StatusCreated, rec.Code)
+}

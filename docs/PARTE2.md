@@ -13,9 +13,13 @@ criado (`make env`). As opções citadas são do menu `make demo`.
 3. O tickets chama `GET /internal/v1/events/{id}` no **events-service** com
    `Authorization: Bearer <jwt>`, `X-Request-ID` e `traceparent`. A chamada
    passa por timeout, retry com backoff e circuit breaker. Se o events estiver
-   fora, o fallback usa o último evento conhecido (cache).
+   fora, o fallback é uma **reserva pendente**: a venda não é confirmada sem
+   o events no ar (veja 7.2).
 4. O tickets confere as regras (publicado, data futura, capacidade) e grava no
    **tickets-db** dentro de uma transação com lock por evento.
+5. Um processo em segundo plano (`Reconcile`, a cada 10s) resolve as reservas
+   pendentes consultando o events **ao vivo**: evento à venda vira
+   `confirmed`; cancelado, fora de venda ou inexistente vira `cancelled`.
 
 ---
 
@@ -57,15 +61,24 @@ o client nunca fica sem timeout.
   | Onde             | Breaker aberto (ou falha) **com** cache            | **Sem** cache                                  |
   | ---------------- | -------------------------------------------------- | ---------------------------------------------- |
   | ViaCEP (events)  | 200 com o último endereço, `"source":"cache"`      | 503 `circuit_open` + `Retry-After`             |
-  | events (tickets) | compra usa o último evento, `"event_source":"cache"` (TTL 5 min) | 503 `events_unavailable` + `Retry-After` |
+  | events (tickets) | **202 reserva `pending`** (lugares guardados, venda NÃO confirmada); a reconciliação confirma ou cancela quando o events volta | 503 `events_unavailable` + `Retry-After` |
+
+  **Falha fechada na compra.** O dado em cache pode estar desatualizado (o
+  evento pode ter sido cancelado no meio-tempo). Por isso, com o events fora,
+  o tickets não confirma a venda. Ele guarda os lugares como `pending` e
+  responde **202 Accepted** com `Location`. A rotina `Reconcile`
+  (`tickets/internal/service/purchase.go`) só confirma depois de consultar o
+  events **ao vivo**. Se o cache já diz que o evento não está à venda, a compra
+  é recusada na hora (409). Testes: `TestPurchase_ComCacheViraReservaPendente`
+  e `TestReconcile`.
 
 - **Testes:** `TestBreaker_CicloCompleto` (todas as transições),
   `TestResilient_CircuitoAbreEFallbackDeCache` e
   `TestGetEvent_CircuitBreakerEFallback`.
 - **Demo:** opção 15 do menu. Ela derruba o events-service, faz a compra e
-  mostra `event_source: cache`. Com um evento desconhecido, a resposta é 502 e,
+  mostra o 202 com `status: pending`. Com um evento desconhecido, a resposta é 502 e,
   com o circuito já aberto, 503 + `Retry-After`. No fim, o menu religa o
-  events-service.
+  events-service, espera o circuito fechar e mostra a reserva já `confirmed`.
 
 ### 7.3 Retry com backoff, só em erro re-tentável
 

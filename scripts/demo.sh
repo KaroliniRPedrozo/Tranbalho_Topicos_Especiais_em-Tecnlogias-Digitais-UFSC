@@ -224,13 +224,15 @@ rate_limit() {
 }
 
 circuit_breaker() {
-  local id; id=$(ask_id)
-  printf "\n%s1) Compra com tudo no ar (guarda o evento no cache do tickets)%s" "$BOLD" "$RESET"
+  local id pend; id=$(ask_id)
+  printf "\n%s1) Compra com tudo no ar: 201 confirmada (guarda o evento no cache do tickets)%s" "$BOLD" "$RESET"
   call POST "$TICKETS/api/v1/tickets" "{\"event_id\":\"$id\",\"quantity\":1,\"buyer_email\":\"cb@ufsc.br\"}"
   printf "\n%s2) Derrubando o events-service...%s\n" "$BOLD" "$RESET"
   docker compose -f "$ROOT/docker-compose.yml" stop events-service >/dev/null 2>&1
-  printf "%s3) Mesma compra: retry com backoff falha, usa o ultimo evento conhecido (event_source=cache)%s" "$BOLD" "$RESET"
+  printf "%s3) Mesma compra: retry com backoff falha; FALLBACK = reserva PENDENTE (202).%s\n" "$BOLD" "$RESET"
+  printf "%s   Sem o events no ar a venda NAO e confirmada (falha fechada).%s" "$DIM" "$RESET"
   call POST "$TICKETS/api/v1/tickets" "{\"event_id\":\"$id\",\"quantity\":1,\"buyer_email\":\"cb@ufsc.br\"}"
+  pend=$(printf "%s" "$RESPONSE" | grep -o '"id":"[^"]*"' | head -n1 | cut -d'"' -f4)
   printf "%s4) Evento nunca visto: 502, depois circuito ABERTO -> 503 + Retry-After sem nem chamar o events%s" "$BOLD" "$RESET"
   local x="{\"event_id\":\"99999999-9999-9999-9999-999999999999\",\"quantity\":1,\"buyer_email\":\"cb@ufsc.br\"}"
   call POST "$TICKETS/api/v1/tickets" "$x"
@@ -238,8 +240,14 @@ circuit_breaker() {
   call POST "$TICKETS/api/v1/tickets" "$x"
   printf "\n%sEstado do circuito (0 fechado, 1 meio-aberto, 2 aberto):%s\n" "$BOLD" "$RESET"
   curl -s "$TICKETS/metrics" | grep '^circuit_breaker_state'
-  printf "\n%s5) Religando o events-service (o circuito fecha sozinho apos 15s)...%s\n" "$BOLD" "$RESET"
+  printf "\n%s5) Religando o events-service e esperando o circuito fechar e a reconciliacao rodar (~25s)...%s\n" "$BOLD" "$RESET"
   docker compose -f "$ROOT/docker-compose.yml" start events-service >/dev/null 2>&1
+  sleep 25
+  if [ -n "$pend" ]; then
+    printf "%s6) A reserva pendente foi confirmada pela reconciliacao (status=confirmed)%s" "$BOLD" "$RESET"
+    call GET "$TICKETS/api/v1/tickets/$pend"
+  fi
+  curl -s "$TICKETS/metrics" | grep '^circuit_breaker_state'
 }
 
 show_metrics() {

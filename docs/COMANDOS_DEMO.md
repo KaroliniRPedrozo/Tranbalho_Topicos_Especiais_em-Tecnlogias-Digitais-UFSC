@@ -163,7 +163,7 @@ Antes de subir pela primeira vez: `make env` (cria o `.env` a partir do
 | 12 | Compra no tickets-service (chama o events com JWT) usando um `X-Request-ID` conhecido |
 | 13 | Logs da compra nos 3 serviços: mesmo `request_id` e `trace_id` |
 | 14 | Rate limit: 8 consultas de CEP seguidas → 200 ×5, depois 429 + `Retry-After` |
-| 15 | Circuit breaker: derruba o events, compra usa cache, 502 → 503 com circuito aberto, religa |
+| 15 | Circuit breaker: derruba o events, compra vira reserva pendente (202), 502 → 503 com circuito aberto, religa e a reserva é confirmada |
 | 16 | `/metrics` dos 3 serviços (rotas como padrão, nunca ids) |
 
 ### Comandos manuais úteis

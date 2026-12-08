@@ -17,13 +17,20 @@ import (
 	"github.com/KaroliniRPedrozo/ticketing/services/tickets/internal/service"
 )
 
-type fakeSvc struct{ err error }
+type fakeSvc struct {
+	err    error
+	status string
+}
 
 func (f fakeSvc) Purchase(context.Context, domain.PurchaseInput) (service.Purchase, error) {
 	if f.err != nil {
 		return service.Purchase{}, f.err
 	}
-	return service.Purchase{Ticket: domain.Ticket{ID: "abc"}, EventSource: "events-service"}, nil
+	st := f.status
+	if st == "" {
+		st = domain.StatusConfirmed
+	}
+	return service.Purchase{Ticket: domain.Ticket{ID: "abc", Status: st}, EventSource: "events-service"}, nil
 }
 func (f fakeSvc) Get(context.Context, string) (domain.Ticket, error) { return domain.Ticket{}, f.err }
 
@@ -95,7 +102,7 @@ func TestPurchase_MapeamentoDeErros(t *testing.T) {
 }
 
 func TestPurchase_CorpoInvalido400(t *testing.T) {
-	for _, b := range []string{"", "{", `{"campo_desconhecido":1}`} {
+	for _, b := range []string{"", "{", `{"campo_desconhecido":1}`, body + body, body + " lixo"} {
 		if rec := do(router(nil, nil), http.MethodPost, "/api/v1/tickets", b); rec.Code != 400 {
 			t.Errorf("corpo %q: esperado 400, veio %d", b, rec.Code)
 		}
@@ -136,5 +143,14 @@ func TestMetricsEHealth(t *testing.T) {
 	}
 	if do(h, http.MethodGet, "/readyz", "").Code != 200 {
 		t.Fatal("readyz")
+	}
+}
+
+func TestPurchase_ReservaPendenteVira202(t *testing.T) {
+	h := NewRouter(Deps{Logger: logging.New("t", "test", "error"),
+		Tickets: fakeSvc{status: domain.StatusPending}, Pinger: okPinger{}})
+	rec := do(h, http.MethodPost, "/api/v1/tickets", body)
+	if rec.Code != http.StatusAccepted || rec.Header().Get("Location") == "" {
+		t.Fatalf("reserva pendente deveria ser 202 com Location, veio %d", rec.Code)
 	}
 }

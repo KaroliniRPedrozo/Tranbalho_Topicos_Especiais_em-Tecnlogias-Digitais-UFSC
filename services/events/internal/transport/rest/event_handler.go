@@ -272,6 +272,13 @@ func decodeInput(w http.ResponseWriter, r *http.Request) (domain.EventInput, boo
 		return domain.EventInput{}, false
 	}
 
+	// O corpo deve ter UM objeto JSON: qualquer coisa depois dele (ex: um
+	// segundo objeto) e recusada, em vez de ser ignorada em silencio.
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeError(w, r, http.StatusBadRequest, "invalid_body", "corpo deve conter um unico objeto JSON", nil)
+		return domain.EventInput{}, false
+	}
+
 	// As regras de negocio (campos obrigatorios, data futura...) sao
 	// aplicadas no service; reprovar volta como *domain.ValidationError e o
 	// fail responde 422.

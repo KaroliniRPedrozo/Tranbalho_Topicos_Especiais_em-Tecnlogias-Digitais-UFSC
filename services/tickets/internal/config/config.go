@@ -33,6 +33,9 @@ type Config struct {
 	ClientID     string
 	ClientSecret string
 
+	// De quanto em quanto tempo as reservas pendentes sao reconciliadas.
+	ReconcileInterval time.Duration
+
 	// Rate limit da compra (endpoint publico e sensivel a abuso).
 	PurchaseRateLimitRPS   float64
 	PurchaseRateLimitBurst int
@@ -59,6 +62,8 @@ func Load() (Config, error) {
 		AuthTimeout:  getduration("AUTH_TIMEOUT", 2*time.Second),
 		ClientID:     getenv("CLIENT_ID", "tickets-service"),
 		ClientSecret: os.Getenv("CLIENT_SECRET"),
+
+		ReconcileInterval: getduration("RECONCILE_INTERVAL", 10*time.Second),
 
 		PurchaseRateLimitRPS:   getfloat("PURCHASE_RATE_LIMIT_RPS", 2),
 		PurchaseRateLimitBurst: getint("PURCHASE_RATE_LIMIT_BURST", 5),

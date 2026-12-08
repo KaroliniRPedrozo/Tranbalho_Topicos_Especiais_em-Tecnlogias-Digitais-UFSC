@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KaroliniRPedrozo/ticketing/pkg/correlation"
 	"github.com/KaroliniRPedrozo/ticketing/pkg/logging"
 	"github.com/KaroliniRPedrozo/ticketing/pkg/metrics"
 	"github.com/KaroliniRPedrozo/ticketing/pkg/ratelimit"
@@ -84,9 +85,15 @@ func run() error {
 		Logger:   log,
 	})
 
+	purchases := service.NewPurchaseService(eventsClient, repo)
+
+	// Reconciliacao das reservas pendentes (criadas com o events-service
+	// fora). Roda em segundo plano ate o servico ser encerrado.
+	go reconcileLoop(ctx, purchases, cfg.ReconcileInterval, log)
+
 	handler := rest.NewRouter(rest.Deps{
 		Logger:      log,
-		Tickets:     service.NewPurchaseService(eventsClient, repo),
+		Tickets:     purchases,
 		Pinger:      repo,
 		Breaker:     eventsClient,
 		Limiter:     ratelimit.New(cfg.PurchaseRateLimitRPS, cfg.PurchaseRateLimitBurst),
@@ -126,4 +133,33 @@ func run() error {
 	}
 	log.Info("servico encerrado com sucesso")
 	return nil
+}
+
+// reconcileLoop chama Reconcile a cada intervalo. Erro so vai para o log: a
+// proxima rodada tenta de novo.
+func reconcileLoop(ctx context.Context, svc *service.PurchaseService, every time.Duration, log *slog.Logger) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			// Cada rodada tem seu proprio request id/trace, como uma requisicao.
+			rctx := correlation.WithTrace(
+				correlation.WithRequestID(ctx, "reconcile-"+correlation.NewRequestID()), correlation.NewTrace())
+			rctx = logging.WithLogger(rctx, logging.Correlated(rctx, log))
+			res, err := svc.Reconcile(rctx, 100)
+			if err != nil {
+				log.Error("falha na reconciliacao de reservas", slog.String("erro", err.Error()))
+				continue
+			}
+			if res.Confirmed+res.Cancelled+res.Skipped > 0 {
+				log.Info("reconciliacao de reservas",
+					slog.Int("confirmadas", res.Confirmed),
+					slog.Int("canceladas", res.Cancelled),
+					slog.Int("ainda_pendentes", res.Skipped))
+			}
+		}
+	}
 }
