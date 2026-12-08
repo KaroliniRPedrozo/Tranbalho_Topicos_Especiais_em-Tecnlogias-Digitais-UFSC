@@ -5,16 +5,15 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+
+	"github.com/KaroliniRPedrozo/ticketing/pkg/correlation"
 )
 
 // ctxKey e um tipo proprio para as chaves do contexto, evitando colisao com
 // chaves de outros pacotes.
 type ctxKey string
 
-const (
-	loggerKey    ctxKey = "logger"
-	requestIDKey ctxKey = "request_id"
-)
+const loggerKey ctxKey = "logger"
 
 // NewLogger devolve um *slog.Logger que escreve JSON em stdout. Logs
 // estruturados em stdout sao o formato que qualquer coletor (Loki, ELK,
@@ -66,16 +65,14 @@ func LoggerFrom(ctx context.Context) *slog.Logger {
 	return slog.Default()
 }
 
-// WithRequestID guarda o id da requisicao no contexto.
+// WithRequestID guarda o id da requisicao no contexto. Delega ao pacote
+// compartilhado pkg/correlation, que e o mesmo usado pelos outros servicos
+// e pelos clients HTTP de saida (que propagam o id adiante).
 func WithRequestID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, requestIDKey, id)
+	return correlation.WithRequestID(ctx, id)
 }
 
-// RequestIDFrom devolve o correlation id da requisicao. Na fase 2 esse mesmo
-// valor vai ser propagado para os outros servicos via metadata gRPC.
+// RequestIDFrom devolve o correlation id da requisicao.
 func RequestIDFrom(ctx context.Context) string {
-	if id, ok := ctx.Value(requestIDKey).(string); ok {
-		return id
-	}
-	return ""
+	return correlation.RequestIDFrom(ctx)
 }

@@ -1,7 +1,6 @@
 package rest
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,27 +13,22 @@ import (
 
 	"github.com/KaroliniRPedrozo/ticketing/services/events/internal/domain"
 	"github.com/KaroliniRPedrozo/ticketing/services/events/internal/observability"
+	"github.com/KaroliniRPedrozo/ticketing/services/events/internal/service"
 )
 
-// EventStore e a dependencia que o handler precisa. Declarar a interface aqui
-// (no consumidor) permite trocar o Postgres por um fake nos testes.
-type EventStore interface {
-	Create(ctx context.Context, in domain.EventInput) (domain.Event, error)
-	GetByID(ctx context.Context, id string) (domain.Event, error)
-	List(ctx context.Context, f domain.ListFilter) (domain.Page, error)
-	Update(ctx context.Context, id string, in domain.EventInput) (domain.Event, error)
-	UpdateStatus(ctx context.Context, id string, status domain.Status) (domain.Event, error)
-	Delete(ctx context.Context, id string) error
-}
+// EventStore e o acesso a dados (repositorio). A interface mora no pacote
+// service, que e quem a usa; o alias mantem RouterDeps.EventStore como antes.
+type EventStore = service.EventStore
 
-// EventHandler agrupa os handlers HTTP de /api/v1/events.
+// EventHandler agrupa os handlers HTTP de /api/v1/events. Ele so traduz
+// HTTP <-> chamada de servico: regra de negocio fica no service/domain.
 type EventHandler struct {
-	store EventStore
+	svc *service.EventService
 }
 
-// NewEventHandler cria o handler recebendo o repositorio por interface.
+// NewEventHandler cria o handler com o servico montado sobre o repositorio.
 func NewEventHandler(store EventStore) *EventHandler {
-	return &EventHandler{store: store}
+	return &EventHandler{svc: service.New(store)}
 }
 
 // uuidRe valida o formato do id na URL antes de ir ao banco.
@@ -57,7 +51,7 @@ func (h *EventHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	// 2. Grava no banco. r.Context() leva o cancelamento: se o cliente
 	// desistir da requisicao, a consulta ao banco tambem e cancelada.
-	event, err := h.store.Create(r.Context(), in)
+	event, err := h.svc.Create(r.Context(), in)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -119,7 +113,7 @@ func (h *EventHandler) List(w http.ResponseWriter, r *http.Request) {
 		filter.Offset = n
 	}
 
-	page, err := h.store.List(r.Context(), filter)
+	page, err := h.svc.List(r.Context(), filter)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -138,7 +132,7 @@ func (h *EventHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ErrNotFound vira 404 dentro de h.fail.
-	event, err := h.store.GetByID(r.Context(), id)
+	event, err := h.svc.Get(r.Context(), id)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -158,7 +152,7 @@ func (h *EventHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	event, err := h.store.Update(r.Context(), id, in)
+	event, err := h.svc.Update(r.Context(), id, in)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -178,38 +172,21 @@ func (h *EventHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 	h.transition(w, r, domain.StatusCancelled)
 }
 
-// transition aplica a regra de negocio (CanPublish/CanCancel) e, se permitida,
-// grava o novo status. Regra violada vira 409.
+// transition chama o servico (que aplica a regra do dominio e grava).
+// Regra violada volta como domain.ErrInvalidTransition e vira 409 no fail.
 func (h *EventHandler) transition(w http.ResponseWriter, r *http.Request, target domain.Status) {
 	id, ok := eventID(w, r)
 	if !ok {
 		return
 	}
 
-	// 1. Busca o estado atual: a regra depende dele (ex: cancelado nao publica).
-	current, err := h.store.GetByID(r.Context(), id)
-	if err != nil {
-		h.fail(w, r, err)
-		return
+	var tr service.Transition
+	var err error
+	if target == domain.StatusPublished {
+		tr, err = h.svc.Publish(r.Context(), id)
+	} else {
+		tr, err = h.svc.Cancel(r.Context(), id)
 	}
-
-	// 2. Pergunta ao dominio se a transicao e permitida. A regra mora no
-	// domain (Event.CanPublish/CanCancel), nao aqui: o handler so a aplica.
-	var ruleErr error
-	switch target {
-	case domain.StatusPublished:
-		ruleErr = current.CanPublish()
-	case domain.StatusCancelled:
-		ruleErr = current.CanCancel()
-	}
-	// 409 Conflict: o pedido e valido, mas conflita com o estado atual do recurso.
-	if ruleErr != nil {
-		writeError(w, r, http.StatusConflict, "invalid_transition", ruleErr.Error(), nil)
-		return
-	}
-
-	// 3. Permitido: grava o novo status.
-	event, err := h.store.UpdateStatus(r.Context(), id, target)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -217,11 +194,11 @@ func (h *EventHandler) transition(w http.ResponseWriter, r *http.Request, target
 
 	observability.LoggerFrom(r.Context()).Info("status do evento alterado",
 		slog.String("event_id", id),
-		slog.String("de", string(current.Status)),
+		slog.String("de", string(tr.From)),
 		slog.String("para", string(target)),
 	)
 
-	writeJSON(w, r, http.StatusOK, event)
+	writeJSON(w, r, http.StatusOK, tr.Event)
 }
 
 // Delete trata DELETE /events/{id} e responde 204 sem corpo.
@@ -231,7 +208,7 @@ func (h *EventHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.Delete(r.Context(), id); err != nil {
+	if err := h.svc.Delete(r.Context(), id); err != nil {
 		h.fail(w, r, err)
 		return
 	}
@@ -247,7 +224,10 @@ func (h *EventHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	// errors.Is percorre a cadeia de erros embrulhados (fmt.Errorf("%w")) e
 	// procura o erro de dominio. E o ponto central da traducao
 	// "erro de negocio -> status HTTP".
+	var ve *domain.ValidationError
 	switch {
+	case errors.As(err, &ve):
+		writeError(w, r, http.StatusUnprocessableEntity, "validation_error", "payload invalido", ve.Fields)
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "evento nao encontrado", nil)
 	case errors.Is(err, domain.ErrInvalidTransition):
@@ -292,18 +272,8 @@ func decodeInput(w http.ResponseWriter, r *http.Request) (domain.EventInput, boo
 		return domain.EventInput{}, false
 	}
 
-	// Limpa os textos e aplica as regras de negocio (422 se reprovar).
-	in.Normalize()
-
-	if err := in.Validate(); err != nil {
-		var ve *domain.ValidationError
-		if errors.As(err, &ve) {
-			writeError(w, r, http.StatusUnprocessableEntity, "validation_error", "payload invalido", ve.Fields)
-			return domain.EventInput{}, false
-		}
-		writeError(w, r, http.StatusUnprocessableEntity, "validation_error", err.Error(), nil)
-		return domain.EventInput{}, false
-	}
-
+	// As regras de negocio (campos obrigatorios, data futura...) sao
+	// aplicadas no service; reprovar volta como *domain.ValidationError e o
+	// fail responde 422.
 	return in, true
 }

@@ -9,6 +9,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/KaroliniRPedrozo/ticketing/pkg/correlation"
+	"github.com/KaroliniRPedrozo/ticketing/pkg/resilience"
 )
 
 // Erros do client. ErrInvalidCEP e ErrCEPNotFound sao erros de negocio (culpa
@@ -27,6 +30,10 @@ type Address struct {
 	Neighborhood string `json:"neighborhood"`
 	City         string `json:"city"`
 	State        string `json:"state"`
+	// Source diz de onde veio o dado: "viacep" (consulta ao vivo) ou "cache"
+	// (fallback quando o ViaCEP esta fora / circuito aberto). Preenchido pelo
+	// ResilientClient.
+	Source string `json:"source,omitempty"`
 }
 
 // Client consulta o ViaCEP. O baseURL vem de configuracao para permitir
@@ -41,7 +48,9 @@ func New(baseURL string, timeout time.Duration) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		timeout: timeout,
-		http:    &http.Client{},
+		// Timeout no proprio http.Client e uma segunda barreira: mesmo que
+		// alguem chame sem contexto com prazo, nenhuma chamada fica pendurada.
+		http: &http.Client{Timeout: timeout},
 	}
 }
 
@@ -86,6 +95,8 @@ func (c *Client) Lookup(ctx context.Context, rawCEP string) (Address, error) {
 		return Address{}, fmt.Errorf("%w: montando requisicao: %v", ErrUnavailable, err)
 	}
 	req.Header.Set("Accept", "application/json")
+	// Propaga X-Request-ID e traceparent tambem na chamada externa.
+	correlation.Inject(ctx, req)
 
 	// 4. Envia a requisicao. Falha de rede ou timeout e erro de
 	// infraestrutura (ErrUnavailable).
@@ -104,6 +115,9 @@ func (c *Client) Lookup(ctx context.Context, rawCEP string) (Address, error) {
 		return Address{}, ErrInvalidCEP
 	case resp.StatusCode == http.StatusNotFound:
 		return Address{}, ErrCEPNotFound
+	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+		// Falha do lado deles e possivelmente passageira: vale retry.
+		return Address{}, resilience.MarkTransient(fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode))
 	case resp.StatusCode != http.StatusOK:
 		return Address{}, fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode)
 	}

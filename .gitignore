@@ -5,8 +5,10 @@
 # Go
 vendor/
 
-# Ambiente
+# Ambiente: segredos ficam so no .env local (modelo em .env.example)
 .env
+.env.*
+!.env.example
 
 # Editor
 .idea/

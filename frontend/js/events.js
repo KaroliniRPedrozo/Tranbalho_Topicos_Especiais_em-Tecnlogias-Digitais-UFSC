@@ -21,6 +21,7 @@ function card(e) {
     ${e.description ? `<div class="meta">${esc(e.description)}</div>` : ""}
     <div class="actions">
       ${e.status === "draft" ? `<button class="small ok" onclick="act('${e.id}','publish')">Publicar</button>` : ""}
+      ${e.status === "published" ? `<button class="small" onclick="buy('${e.id}')">Comprar</button>` : ""}
       ${e.status !== "cancelled" ? `<button class="small warn" onclick="act('${e.id}','cancel')">Cancelar</button>` : ""}
       <button class="small ghost" onclick="edit('${e.id}')">Editar</button>
       <button class="small bad" onclick="del('${e.id}')">Excluir</button>
@@ -73,5 +74,22 @@ async function saveEvent(ev) {
     });
     toast(editingId ? "Evento atualizado" : "Evento criado");
     resetForm(); load();
+  } catch (e) { toast(e.message, true); }
+}
+
+// Compra pelo tickets-service, que consulta este evento no events-service
+// com token JWT (chamada servico-a-servico).
+async function buy(id) {
+  const qty = parseInt(prompt("Quantidade de ingressos (1 a 10):", "1") || "", 10);
+  if (!qty) return;
+  const email = prompt("Email do comprador:", "aluno@ufsc.br");
+  if (!email) return;
+  try {
+    const p = await api("/tickets", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event_id: id, quantity: qty, buyer_email: email }),
+    });
+    const fonte = p.event_source === "cache" ? " (evento lido do cache: events-service fora)" : "";
+    toast(`Compra confirmada: ${p.ticket.quantity} ingresso(s), total ${money(p.ticket.total_cents)}${fonte}`);
   } catch (e) { toast(e.message, true); }
 }

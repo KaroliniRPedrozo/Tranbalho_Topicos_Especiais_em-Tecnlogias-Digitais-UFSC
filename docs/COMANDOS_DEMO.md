@@ -18,7 +18,7 @@ comando e as aspas do JSON dão problema.
 
 | Comando | O que faz |
 | --- | --- |
-| `make test` | Roda `go test ./...` dentro de `services/events`. Não precisa de banco nem de internet. |
+| `make test` | Roda `go test ./...` em `pkg/`, `services/events`, `services/auth` e `services/tickets`. Não precisa de banco nem de internet. |
 | `cd services/events && go test ./... -v` | Mesmo teste, listando cada caso. Bom para mostrar os nomes dos testes. |
 
 ## 3. Demo guiada
@@ -150,3 +150,42 @@ Consulta a tabela direto no Postgres do serviço. Serve para provar que o banco
 5. Erro de validação 422 (4.7)
 6. Derrubar o banco (4.8)
 7. Fechar com `make test`
+
+## Parte 2 (resiliência, observabilidade, auth)
+
+Antes de subir pela primeira vez: `make env` (cria o `.env` a partir do
+`.env.example`). Detalhes de cada item da rubrica em [`PARTE2.md`](PARTE2.md).
+
+| Opção do `make demo` | O que mostra |
+| --- | --- |
+| 10 | tickets-service pega token no auth-service; payload do JWT (`sub` + `scope`); rota interna 200 |
+| 11 | 401 sem token, 401 token adulterado, 403 token sem escopo, 401 segredo errado |
+| 12 | Compra no tickets-service (chama o events com JWT) usando um `X-Request-ID` conhecido |
+| 13 | Logs da compra nos 3 serviços: mesmo `request_id` e `trace_id` |
+| 14 | Rate limit: 8 consultas de CEP seguidas → 200 ×5, depois 429 + `Retry-After` |
+| 15 | Circuit breaker: derruba o events, compra usa cache, 502 → 503 com circuito aberto, religa |
+| 16 | `/metrics` dos 3 serviços (rotas como padrão, nunca ids) |
+
+### Comandos manuais úteis
+
+```bash
+set -a; . ./.env; set +a      # carrega os segredos no terminal
+
+# Token do tickets-service
+TOKEN=$(curl -s -u tickets-service:$TICKETS_CLIENT_SECRET -d grant_type=client_credentials \
+  localhost:8081/oauth/token | jq -r .access_token)
+
+# Rota interna: sem token (401) x com token (200)
+curl -i localhost:8080/internal/v1/events/<id>
+curl -i -H "Authorization: Bearer $TOKEN" localhost:8080/internal/v1/events/<id>
+
+# Compra com request id conhecido e logs correlacionados
+curl -i -X POST localhost:8082/api/v1/tickets -H 'X-Request-ID: demo-1' \
+  -H 'Content-Type: application/json' \
+  -d '{"event_id":"<id publicado>","quantity":1,"buyer_email":"a@ufsc.br"}'
+docker compose logs --no-log-prefix | grep '"request_id":"demo-1"' | jq -c '{service,msg,trace_id}'
+
+# Circuit breaker do ViaCEP: aponte para um IP que não responde e recrie
+echo 'VIACEP_URL=http://10.255.255.1' >> .env && docker compose up -d events-service
+# (depois remova a linha do .env e rode de novo para voltar ao normal)
+```

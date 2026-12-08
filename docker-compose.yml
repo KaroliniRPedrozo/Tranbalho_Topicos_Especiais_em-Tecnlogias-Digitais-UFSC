@@ -1,12 +1,28 @@
+# Sobe os 3 microsservicos, os 2 bancos e o front.
+#
+# Segredos (senhas dos bancos, chave JWT, segredos dos clientes) vem do
+# arquivo .env, que NAO e versionado. Primeiro uso:
+#     cp .env.example .env      (ou: make env)
+# Se faltar alguma variavel, o compose para com a mensagem do ":?" abaixo.
+#
+# Ordem de subida garantida por healthcheck + depends_on: service_healthy:
+#   events-db  -> events-service  \
+#   auth-service ------------------+-> tickets-service -> frontend
+#   tickets-db --------------------/
+
+x-go-service: &go-service
+  restart: unless-stopped # se cair (ex: banco nao veio a tempo), o Docker sobe de novo
+  networks: [ticketing]
+
 services:
-  # Banco exclusivo do events-service. Na fase 2 cada microsservico ganha o
-  # seu proprio container de banco, sem schema compartilhado.
+  # ---------------------------------------------------------------- bancos
+  # Cada servico tem o SEU banco: nenhum le tabela do outro.
   events-db:
     image: postgres:16-alpine
     container_name: ticketing-events-db
     environment:
       POSTGRES_USER: events
-      POSTGRES_PASSWORD: events
+      POSTGRES_PASSWORD: ${EVENTS_DB_PASSWORD:?defina EVENTS_DB_PASSWORD no .env (veja .env.example)}
       POSTGRES_DB: eventsdb
     ports:
       - "5433:5432"
@@ -17,39 +33,144 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-    networks:
-      - ticketing
+    networks: [ticketing]
 
-  events-service:
+  tickets-db:
+    image: postgres:16-alpine
+    container_name: ticketing-tickets-db
+    environment:
+      POSTGRES_USER: tickets
+      POSTGRES_PASSWORD: ${TICKETS_DB_PASSWORD:?defina TICKETS_DB_PASSWORD no .env (veja .env.example)}
+      POSTGRES_DB: ticketsdb
+    ports:
+      - "5434:5432"
+    volumes:
+      - tickets-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tickets -d ticketsdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [ticketing]
+
+  # ---------------------------------------------------------- auth-service
+  # Emite JWT (client_credentials) com identidade e escopos por cliente.
+  auth-service:
+    <<: *go-service
     build:
-      context: ./services/events
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/auth/Dockerfile
+    container_name: ticketing-auth-service
+    environment:
+      SERVICE_NAME: auth-service
+      APP_ENV: development
+      HTTP_PORT: "8081"
+      LOG_LEVEL: info
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?defina JWT_SIGNING_KEY no .env}
+      JWT_ISSUER: auth-service
+      JWT_AUDIENCE: events-service
+      TOKEN_TTL: 5m
+      # Clientes e o que cada um pode pedir. Os segredos ficam no .env.
+      #   tickets-service: le eventos (rota interna do events-service)
+      #   reports-service: so reports:read -> usado na demo do 403
+      AUTH_CLIENTS: "tickets-service=events:read;reports-service=reports:read"
+      CLIENT_SECRET_TICKETS_SERVICE: ${TICKETS_CLIENT_SECRET:?defina TICKETS_CLIENT_SECRET no .env}
+      CLIENT_SECRET_REPORTS_SERVICE: ${REPORTS_CLIENT_SECRET:?defina REPORTS_CLIENT_SECRET no .env}
+      TOKEN_RATE_LIMIT_RPS: "1"
+      TOKEN_RATE_LIMIT_BURST: "5"
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # -------------------------------------------------------- events-service
+  events-service:
+    <<: *go-service
+    build:
+      context: .
+      dockerfile: services/events/Dockerfile
     container_name: ticketing-events-service
     environment:
       SERVICE_NAME: events-service
       APP_ENV: development
       HTTP_PORT: "8080"
       LOG_LEVEL: info
-      VIACEP_URL: https://viacep.com.br
-      VIACEP_TIMEOUT: 5s
-      DATABASE_URL: postgres://events:events@events-db:5432/eventsdb?sslmode=disable
+      DATABASE_URL: postgres://events:${EVENTS_DB_PASSWORD:?defina EVENTS_DB_PASSWORD no .env}@events-db:5432/eventsdb?sslmode=disable
+      DB_CONNECT_RETRY: "10"
+      # ViaCEP (API externa) com timeout, retry e circuit breaker.
+      # Para a demo do circuit breaker: VIACEP_URL=http://10.255.255.1 no .env
+      VIACEP_URL: ${VIACEP_URL:-https://viacep.com.br}
+      VIACEP_TIMEOUT: 3s
+      VIACEP_MAX_ATTEMPTS: "3"
+      VIACEP_BREAKER_THRESHOLD: "3"
+      VIACEP_BREAKER_OPEN_FOR: 30s
+      ADDRESS_RATE_LIMIT_RPS: "1"
+      ADDRESS_RATE_LIMIT_BURST: "5"
+      # Valida os JWT das rotas /internal (mesma chave do auth-service).
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?defina JWT_SIGNING_KEY no .env}
+      JWT_ISSUER: auth-service
+      JWT_AUDIENCE: events-service
     ports:
       - "8080:8080"
     depends_on:
       events-db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
+      # readyz = processo de pe E banco respondendo.
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/readyz"]
       interval: 10s
       timeout: 3s
       retries: 5
       start_period: 10s
-    restart: unless-stopped
-    networks:
-      - ticketing
 
-  # Front-end estatico (nginx). Serve a pagina e encaminha /api, /docs e
-  # /healthz para o events-service.
+  # ------------------------------------------------------- tickets-service
+  tickets-service:
+    <<: *go-service
+    build:
+      context: .
+      dockerfile: services/tickets/Dockerfile
+    container_name: ticketing-tickets-service
+    environment:
+      SERVICE_NAME: tickets-service
+      APP_ENV: development
+      HTTP_PORT: "8082"
+      LOG_LEVEL: info
+      DATABASE_URL: postgres://tickets:${TICKETS_DB_PASSWORD:?defina TICKETS_DB_PASSWORD no .env}@tickets-db:5432/ticketsdb?sslmode=disable
+      DB_CONNECT_RETRY: "10"
+      EVENTS_URL: http://events-service:8080
+      EVENTS_TIMEOUT: 2s
+      EVENTS_MAX_ATTEMPTS: "3"
+      EVENTS_BREAKER_THRESHOLD: "3"
+      EVENTS_BREAKER_OPEN_FOR: 15s
+      EVENT_CACHE_TTL: 5m
+      AUTH_URL: http://auth-service:8081
+      CLIENT_ID: tickets-service
+      CLIENT_SECRET: ${TICKETS_CLIENT_SECRET:?defina TICKETS_CLIENT_SECRET no .env}
+      PURCHASE_RATE_LIMIT_RPS: "2"
+      PURCHASE_RATE_LIMIT_BURST: "5"
+    ports:
+      - "8082:8082"
+    depends_on:
+      tickets-db:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+      events-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  # --------------------------------------------------------------- front
+  # nginx: serve a pagina e encaminha /api/v1/tickets para o tickets-service
+  # e o resto de /api para o events-service.
   frontend:
     build:
       context: ./frontend
@@ -57,18 +178,16 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - events-service
+      events-service:
+        condition: service_healthy
+      tickets-service:
+        condition: service_healthy
     restart: unless-stopped
-    networks:
-      - ticketing
-
-  # --- Fase 2 (gRPC) --------------------------------------------------------
-  # tickets-db / tickets-service e payments-service entram aqui. O
-  # events-service vai expor tambem uma porta gRPC interna (nao publicada no
-  # host) e os demais servicos falam com ele por essa rede.
+    networks: [ticketing]
 
 volumes:
   events-db-data:
+  tickets-db-data:
 
 networks:
   ticketing:

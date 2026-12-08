@@ -10,6 +10,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KaroliniRPedrozo/ticketing/pkg/authjwt"
+	"github.com/KaroliniRPedrozo/ticketing/pkg/metrics"
+	"github.com/KaroliniRPedrozo/ticketing/pkg/ratelimit"
+	"github.com/KaroliniRPedrozo/ticketing/pkg/resilience"
 	"github.com/KaroliniRPedrozo/ticketing/services/events/internal/clients/viacep"
 	"github.com/KaroliniRPedrozo/ticketing/services/events/internal/config"
 	"github.com/KaroliniRPedrozo/ticketing/services/events/internal/observability"
@@ -69,13 +73,45 @@ func run() error {
 	// externa) entram no roteador.
 	repo := storage.NewEventRepository(pool)
 
+	// Parte 2: metricas, client resiliente, rate limit e verificacao de JWT.
+	reg := metrics.NewRegistry()
+
+	addresses := viacep.NewResilient(
+		viacep.New(cfg.ViaCEPURL, cfg.ViaCEPTimeout),
+		viacep.ResilientConfig{
+			Retry: resilience.RetryPolicy{
+				MaxAttempts: cfg.ViaCEPMaxAttempts,
+				BaseDelay:   200 * time.Millisecond,
+				MaxDelay:    2 * time.Second,
+			},
+			Breaker: resilience.BreakerConfig{
+				FailureThreshold: cfg.ViaCEPBreakerThreshold,
+				OpenTimeout:      cfg.ViaCEPBreakerOpenFor,
+			},
+			Metrics: metrics.NewExternalMetrics(reg),
+			Logger:  log,
+		},
+	)
+
+	verifier, err := authjwt.NewVerifier(authjwt.Config{
+		SigningKey: []byte(cfg.JWTSigningKey),
+		Issuer:     cfg.JWTIssuer,
+		Audience:   cfg.JWTAudience,
+	})
+	if err != nil {
+		return err
+	}
+
 	handler := rest.NewRouter(rest.RouterDeps{
-		Logger:      log,
-		EventStore:  repo,
-		Addresses:   viacep.New(cfg.ViaCEPURL, cfg.ViaCEPTimeout),
-		Pinger:      repo,
-		ServiceName: cfg.ServiceName,
-		Version:     version,
+		Logger:         log,
+		EventStore:     repo,
+		Addresses:      addresses,
+		Pinger:         repo,
+		ServiceName:    cfg.ServiceName,
+		Version:        version,
+		Metrics:        reg,
+		AddressLimiter: ratelimit.New(cfg.AddressRateLimitRPS, cfg.AddressRateLimitBurst),
+		Verifier:       verifier,
 	})
 
 	// 6. Servidor HTTP com timeouts, para nao ficar preso a clientes lentos.

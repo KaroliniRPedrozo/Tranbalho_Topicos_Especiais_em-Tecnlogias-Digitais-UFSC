@@ -50,16 +50,23 @@ func Connect(ctx context.Context, dsn string, attempts int, log *slog.Logger) (*
 			slog.String("erro", lastErr.Error()),
 		)
 
-		// Espera antes da proxima tentativa, ou desiste se o servico for parado.
+		// Espera antes da proxima tentativa (backoff exponencial: 1s, 2s, 4s...
+		// limitado a 10s), ou desiste se o servico for parado.
+		wait := time.Second << (i - 1)
+		if wait <= 0 || wait > 10*time.Second {
+			wait = 10 * time.Second
+		}
 		select {
 		case <-ctx.Done():
 			pool.Close()
 			return nil, ctx.Err()
-		case <-time.After(time.Duration(i) * time.Second):
+		case <-time.After(wait):
 		}
 	}
 
-	// 5. Esgotou as tentativas: devolve o ultimo erro.
+	// 5. Esgotou as tentativas: devolve o ultimo erro. O processo sai com
+	// codigo 1 e uma mensagem clara no log; o "restart: unless-stopped" do
+	// compose sobe o container de novo (nunca fica travado em silencio).
 	pool.Close()
 	return nil, fmt.Errorf("sem conexao com o postgres apos %d tentativas: %w", attempts, lastErr)
 }

@@ -2,13 +2,15 @@ openapi: 3.0.3
 info:
   title: Events API
   version: 1.0.0
-  description: Microsservico de eventos (CRUD, publicar/cancelar) e consulta de CEP via ViaCEP.
+  description: Microsservico de eventos (CRUD, publicar/cancelar), consulta de CEP via ViaCEP e rota interna protegida por JWT.
 servers:
   - url: http://localhost:8080
 tags:
   - name: events
   - name: addresses
   - name: health
+  - name: internal
+    description: Rotas para outros microsservicos (exigem JWT)
 paths:
   /healthz:
     get:
@@ -184,11 +186,65 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+        "429":
+          description: Rate limit por IP excedido (header Retry-After)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
         "502":
           $ref: "#/components/responses/Error"
+        "503":
+          description: Circuit breaker do ViaCEP aberto e CEP sem cache (header Retry-After)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
         "504":
           $ref: "#/components/responses/Error"
+  /internal/v1/events/{id}:
+    parameters:
+      - $ref: "#/components/parameters/EventId"
+    get:
+      tags: [internal]
+      summary: Busca evento (servico-a-servico, exige JWT com escopo events:read)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Evento
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Event" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          description: Token ausente, invalido ou expirado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "403":
+          description: Token valido, mas sem o escopo events:read
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "404":
+          $ref: "#/components/responses/Error"
+  /metrics:
+    get:
+      tags: [health]
+      summary: Metricas no formato Prometheus
+      responses:
+        "200":
+          description: Texto no formato de exposicao do Prometheus
+          content:
+            text/plain:
+              schema: { type: string }
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token emitido pelo auth-service (POST /oauth/token, client_credentials).
   parameters:
     EventId:
       name: id
@@ -246,6 +302,10 @@ components:
         neighborhood: { type: string }
         city: { type: string }
         state: { type: string }
+        source:
+          type: string
+          enum: [viacep, cache]
+          description: viacep = consulta ao vivo; cache = fallback com o ultimo endereco conhecido
     ErrorBody:
       type: object
       properties:

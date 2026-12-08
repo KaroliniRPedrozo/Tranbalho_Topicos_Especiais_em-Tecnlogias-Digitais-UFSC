@@ -1,17 +1,15 @@
 package rest
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
+	"github.com/KaroliniRPedrozo/ticketing/pkg/correlation"
 	"github.com/KaroliniRPedrozo/ticketing/services/events/internal/observability"
 )
-
-// headerRequestID e o cabecalho usado para correlacionar requisicao e logs.
-const headerRequestID = "X-Request-ID"
 
 // statusRecorder captura o status code para o log de acesso.
 type statusRecorder struct {
@@ -36,19 +34,12 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// RequestID aceita um correlation id vindo do cliente ou gera um novo. Esse
-// mesmo id sera repassado aos outros microsservicos na fase gRPC.
+// RequestID e a borda da correlacao: reaproveita o X-Request-ID recebido
+// (se tiver formato seguro) ou gera um novo, e continua o trace W3C recebido
+// em "traceparent" (ou inicia um). Os dois ids vao para o contexto, para os
+// logs e para TODA chamada HTTP de saida (correlation.Inject).
 func RequestID(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.Header.Get(headerRequestID)
-		if id == "" {
-			id = newID()
-		}
-
-		w.Header().Set(headerRequestID, id)
-		ctx := observability.WithRequestID(r.Context(), id)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+	return correlation.Middleware(next)
 }
 
 // StructuredLogger coloca um logger ja enriquecido no contexto e emite uma
@@ -59,8 +50,12 @@ func StructuredLogger(base *slog.Logger) func(http.Handler) http.Handler {
 			// Marca o inicio para medir a duracao.
 			start := time.Now()
 
+			tc := correlation.TraceFrom(r.Context())
 			reqLog := base.With(
 				slog.String("request_id", observability.RequestIDFrom(r.Context())),
+				slog.String("trace_id", tc.TraceID),
+				slog.String("span_id", tc.SpanID),
+				slog.String("parent_span_id", tc.ParentSpanID),
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
 			)
@@ -75,6 +70,7 @@ func StructuredLogger(base *slog.Logger) func(http.Handler) http.Handler {
 
 			// Campos da linha de log de acesso.
 			attrs := []any{
+				slog.String("route", routePattern(r)),
 				slog.Int("status", rec.status),
 				slog.Int("bytes", rec.bytes),
 				slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
@@ -110,11 +106,14 @@ func Recoverer(next http.Handler) http.Handler {
 	})
 }
 
-// newID gera um identificador aleatorio de 24 caracteres hexadecimais.
-func newID() string {
-	b := make([]byte, 12)
-	if _, err := rand.Read(b); err != nil {
-		return "req-fallback"
+// routePattern devolve o padrao da rota casada pelo chi
+// (ex: "/api/v1/events/{id}"). Usado em log e metrica no lugar do path cru,
+// para nao criar uma serie de metrica por id.
+func routePattern(r *http.Request) string {
+	if rc := chi.RouteContext(r.Context()); rc != nil {
+		if p := rc.RoutePattern(); p != "" {
+			return p
+		}
 	}
-	return hex.EncodeToString(b)
+	return "unmatched"
 }

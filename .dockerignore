@@ -1,0 +1,9 @@
+# Contexto de build das imagens Go = raiz do repo. Fica so o que o build usa.
+.git
+.env
+docs
+frontend
+scripts
+**/bin
+**/*.exe
+**/*_test.go

@@ -2,6 +2,7 @@ package apidocs
 
 import (
 	_ "embed"
+	"log/slog"
 	"net/http"
 )
 
@@ -30,11 +31,15 @@ const swaggerUIPage = `<!doctype html>
 // OpenAPISpec serve o arquivo openapi.yaml.
 func OpenAPISpec(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
-	_, _ = w.Write(openapiSpec)
+	if _, err := w.Write(openapiSpec); err != nil {
+		slog.Default().Debug("falha ao escrever openapi.yaml", slog.String("erro", err.Error()))
+	}
 }
 
 // SwaggerUI serve a pagina interativa de documentacao.
 func SwaggerUI(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(swaggerUIPage))
+	if _, err := w.Write([]byte(swaggerUIPage)); err != nil {
+		slog.Default().Debug("falha ao escrever /docs", slog.String("erro", err.Error()))
+	}
 }
